@@ -1,28 +1,77 @@
 name: Release
 
 on:
-  workflow_call:
+  push:
+    branches:
+      - main
+
+concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 permissions:
   contents: read
 
 jobs:
   release:
-    name: Publish release
+    if: github.repository_owner == 'interledger'
+    name: Release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    permissions:
+      contents: write
+      pull-requests: write
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Publish proto module
+      - name: Push proto module to the BSR
         uses: bufbuild/buf-action@v1
         with:
           token: ${{ secrets.BUF_TOKEN }}
           push: true
           push_create_visibility: public
-          lint: false
+          lint: true
           format: false
           breaking: false
           archive: false
           pr_comment: false
+
+      - name: Setup and install
+        uses: ./.github/actions/setup-node-pnpm
+
+      - name: Create release pull request
+        id: changesets
+        uses: changesets/action@v2
+        with:
+          pr-title: "chore: version packages using changeset"
+          commit-message: "chore: version packages using changeset"
+          version-script: pnpm ci:version
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag and create GitHub release
+        id: tag
+        if: steps.changesets.outputs.hasChangesets == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          tag="v${version}"
+          if git ls-remote --exit-code --tags origin "refs/tags/${tag}" > /dev/null; then
+            echo "${tag} already released."
+            exit 0
+          fi
+          notes="${RUNNER_TEMP}/release-notes.md"
+          awk -v v="## ${version}" '$0 == v {f = 1; next} /^## / && f {exit} f' CHANGELOG.md > "${notes}"
+          git tag "${tag}"
+          git push origin "${tag}"
+          gh release create "${tag}" --title "${tag}" --notes-file "${notes}" --verify-tag
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Label the BSR commit with the release version
+        if: steps.tag.outputs.tag != ''
+        env:
+          BUF_TOKEN: ${{ secrets.BUF_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: buf push --label "$TAG"

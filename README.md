@@ -14,6 +14,7 @@ Each concrete implementation (e.g. Atalla AT1000, Thales 10K) is provided by the
 ## Prerequisites
 
 - [Buf CLI](https://buf.build/docs/installation) — `brew install buf`
+- Node.js (see `.nvmrc`) and pnpm, for changesets
 
 ## Validate / build
 
@@ -41,6 +42,19 @@ buf generate
 
 See `buf.gen.yaml` for the configured output plugins (Go, TypeScript, etc.).
 
+## Contributing
+
+Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/).
+
+A pull request that changes the proto module needs a [changeset](https://github.com/changesets/changesets) that describes the change and its version bump:
+
+```bash
+pnpm install
+pnpm changeset:add
+```
+
+Every commit to `main` is pushed to the BSR. Changesets on `main` open a release pull request. Merging it tags the version, creates a GitHub release and labels the BSR commit with that version.
+
 ## Repository layout
 
 ```
@@ -54,15 +68,18 @@ hsm-adapter/
 │               │       └── hsm_issuer_adapter.proto
 │               └── merchant/
 │                   └── v1/
-│                       └── hsm_adapter.proto
+│                       └── hsm_merchant_adapter.proto
+├── .changeset/
+├── .github/
+│   ├── actions/
+│   │   └── setup-node-pnpm/
+│   └── workflows/
+│       ├── pr-checks.yml
+│       ├── pr_title_check.yml
+│       └── release.yml
 ├── buf.yaml
 ├── buf.gen.yaml
-├── .github/
-│   └── workflows/
-│       ├── build.yml
-│       ├── lint.yml
-│       └── release.yml
-│   
+├── package.json
 ├── LICENSE
 └── README.md
 ```
