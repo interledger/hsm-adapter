@@ -32,12 +32,13 @@ service HsmIssuerAdapterService {
 
   // AuthoriseTransaction performs a full issuer-side card authorization in a
   // single call. The FSP owns the decision: it verifies the ARQC, optionally
-  // verifies the PIN, applies business checks, decides the ARC and Auth Code,
-  // and only then generates the ARPC bound to that decided ARC.
+  // verifies the PIN, applies business checks, decides the result and Auth
+  // Code, and only then generates the ARPC, on approval only.
   //
   // This is the single authorization entry point. The PIN block is optional —
   // a no-PIN low-value contactless tap authorizes on ARQC + business checks
-  // alone. Decline and approve paths return an ARC from the same code path.
+  // alone. Decline and approve paths return a result from the same code path;
+  // the caller maps the result to an Authorization Response Code (EMV tag 8A).
   rpc AuthoriseTransaction(AuthoriseTransactionRequest) returns (AuthoriseTransactionResponse);
 
   // GenerateKeyPair generates a new asymmetric key pair (RSA or ECC) and returns the public key.
@@ -294,6 +295,21 @@ message AuthoriseTransactionRequest {
   optional PinVerificationData pin = 3;
 }
 
+// AuthorisationResult is the FSP's authorization decision. The caller maps it
+// to an Authorization Response Code (EMV tag 8A).
+enum AuthorisationResult {
+  AUTHORISATION_RESULT_UNSPECIFIED = 0;
+  AUTHORISATION_RESULT_APPROVED = 1;
+  // The ARQC did not verify.
+  AUTHORISATION_RESULT_INVALID_ARQC = 2;
+  // The PIN did not verify.
+  AUTHORISATION_RESULT_INCORRECT_PIN = 3;
+  // A business check declined: the cardholder cannot cover the amount.
+  AUTHORISATION_RESULT_INSUFFICIENT_FUNDS = 4;
+  // A business check declined for another reason.
+  AUTHORISATION_RESULT_DECLINED = 5;
+}
+
 // CryptogramFailureReason captures structured failure detail when ARQC
 // verification fails or ARPC generation cannot complete.
 enum CryptogramFailureReason {
@@ -306,17 +322,15 @@ enum CryptogramFailureReason {
 }
 
 message AuthoriseTransactionResponse {
-  // Authorization Response Code, EMV tag 8A, decided by the FSP from ARQC
-  // validity + PIN result + business checks. "00" approve, "05"/"55" decline.
-  // Approvals and declines are returned from the same code path.
-  string arc = 1;
+  reserved 1;
+  reserved "arc";
 
   // Authorization Code / authorization identifier (EMV tag 89), issued by the
   // FSP. Empty on decline paths where no Auth Code is assigned.
   string auth_code = 2;
 
   // Raw ARPC value (EMV Book 2 ARPC method 2, 4 bytes), bound to the Card
-  // Status Update built from the decided ARC.
+  // Status Update built from the approval.
   // Not populated on decline paths that assign no approving ARPC.
   bytes arpc = 3;
 
@@ -339,6 +353,10 @@ message AuthoriseTransactionResponse {
 
   // Structured failure reason; CRYPTOGRAM_FAILURE_REASON_NONE on success.
   CryptogramFailureReason failure_reason = 10;
+
+  // Decided by the FSP from ARQC validity + PIN result + business checks.
+  // Approvals and declines are returned from the same code path.
+  AuthorisationResult result = 11;
 }
 
 // Generate key pair
