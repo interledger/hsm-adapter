@@ -52,7 +52,6 @@ jobs:
 
       - name: Tag and create GitHub release
         id: tag
-        if: steps.changesets.outputs.hasChangesets == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
