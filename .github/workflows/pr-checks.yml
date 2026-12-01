@@ -36,7 +36,6 @@ jobs:
         uses: bufbuild/buf-action@v1
         with:
           lint: true
-          breaking: true
           format: false
           push: false
           archive: false
