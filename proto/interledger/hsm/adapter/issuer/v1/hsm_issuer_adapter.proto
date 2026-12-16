@@ -5,7 +5,8 @@
 //
 // Operations that are specific to the card issuer (as opposed to acquirer-
 // or processor-side use). Scoped to CVV/CVV2/iCVV generation and verification,
-// PIN verification, and EMV ARQC/ARPC processing.
+// PIN verification, EMV ARQC/ARPC processing, and key management (EMV ICC
+// keys, working keys and RSA key pairs).
 
 syntax = "proto3";
 
@@ -41,8 +42,18 @@ service HsmIssuerAdapterService {
   // the caller maps the result to an Authorization Response Code (EMV tag 8A).
   rpc AuthoriseTransaction(AuthoriseTransactionRequest) returns (AuthoriseTransactionResponse);
 
-  // GenerateKeyPair generates a new asymmetric key pair (RSA or ECC) and returns the public key.
+  // GenerateRSAKeyPair generates an RSA key pair inside the HSM for one usage,
+  // such as the card's ICC key or a TR-34 signing key. The private key is
+  // returned encrypted under the LMK/MFK and the public key in clear; an HSM
+  // that also protects the public key under the LMK/MFK returns that too.
   rpc GenerateRSAKeyPair(GenerateRSAKeyPairRequest) returns (GenerateRSAKeyPairResponse);
+
+  // ImportRSAPublicKey imports another party's RSA public key, such as a TR-34
+  // receiving device's, as a key block under the LMK/MFK for use in later HSM
+  // commands. The key is given either as a public key the caller already
+  // trusts, or in an X.509 certificate that the HSM first verifies against a
+  // CA public key it already trusts.
+  rpc ImportRSAPublicKey(ImportRSAPublicKeyRequest) returns (ImportRSAPublicKeyResponse);
 
   // GenerateEmvIccKey generates an EMV ICC chip master key (e.g. the AES
   // MK-AC / IMK-AC used for application cryptogram generation and verification)
@@ -359,38 +370,167 @@ message AuthoriseTransactionResponse {
   AuthorisationResult result = 11;
 }
 
-// Generate key pair
-// store private key encrypted under LMK and a tag generated using the pubkey
-// send the public key
-
 // ---------------------------------------------------------------------------
-// Generate key pair
+// RSA keys
 // ---------------------------------------------------------------------------
 
+// RSAKeyUsage is what an RSA key may be used for. The HSM binds the usage to
+// the key when it generates or imports it, and refuses the key for anything
+// else. The adapter maps the usage to each HSM's key attributes (Atalla: AKB
+// header byte 1; Thales: the EI key type indicator, and the key usage and
+// mode of use of the key block).
+enum RSAKeyUsage {
+  RSA_KEY_USAGE_UNSPECIFIED = 0;
+
+  // The card's ICC key pair, for EMV offline data authentication (DDA / CDA).
+  // The private key is exportable, so that it can be personalized onto the
+  // card. Atalla: `p`. Thales: key type indicator '3' (key usage '04').
+  RSA_KEY_USAGE_EMV_ICC = 1;
+
+  // TR-34 Key Distribution Host (KDH) signing key: signs the TR-34 messages
+  // that carry exported keys. The private key never leaves the HSM. TR-34
+  // needs a modulus of at least 2048 bits and the public exponent 65537.
+  // Atalla: `w`. Thales: key type indicator '0' (key usage '03', mode of use
+  // 'S'); an imported public key gets key usage '02', mode of use 'V'.
+  RSA_KEY_USAGE_TR34_SIGNATURE = 2;
+
+  // TR-34 Key Receiving Device (KRD) key: its public key encrypts the TR-34
+  // key block sent to the device that holds the private key. TR-34 needs the
+  // public exponent 65537 and a modulus of at least 2048 bits; use exactly
+  // 2048, the only size the Thales payShield 10K exports to (B8). Atalla: `k`.
+  // Thales: key type indicator '1' (key usage '03', mode of use 'D'); an
+  // imported public key gets key usage '02', mode of use 'E'.
+  RSA_KEY_USAGE_TR34_KEY_TRANSPORT = 3;
+}
+
+// RSAPublicKey is an RSA public key in clear. The adapter converts it to and
+// from each HSM's encoding (Atalla: length-prefixed fields; Thales: DER
+// RSAPublicKey).
+message RSAPublicKey {
+  // Modulus, unsigned big-endian, without a leading zero byte.
+  bytes modulus = 1;
+
+  // Public exponent, unsigned big-endian (0x010001 for 65537).
+  bytes public_exponent = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Generate RSA key pair
+// ---------------------------------------------------------------------------
+
+// GenerateRSAKeyPairRequest generates an RSA key pair inside the HSM
+// (Atalla 120 | Thales EI).
 message GenerateRSAKeyPairRequest {
-  // Public exponent for RSA (e.g., "010001" for 65537), it must be less than the value of the modulus,
-  //or constant indicating the curve name for ECC (e.g., "2B81040023" for p-521).
-  string public_exponent_or_curve = 2;
+  // What the key pair may be used for.
+  RSAKeyUsage usage = 1;
 
-  // Size of the modulus in bits for RSA (e.g., 2048, 3072, 4096),
-  // empty for ECC
-  string size_modulus = 3;
+  // Size of the modulus in bits, e.g. 1536 for the ILF card's ICC key or 2048
+  // for TR-34. The Atalla AT1000 accepts 1024 to 4096; the Thales payShield
+  // 10K accepts 320 to 4096, above 2048 only under an AES key block LMK.
+  uint32 modulus_bits = 4;
+
+  // Public exponent, unsigned big-endian. Empty means 65537 (0x010001). It
+  // must be odd and greater than 1.
+  bytes public_exponent = 5;
+
+  // Deprecated: use public_exponent. The adapter ignores it.
+  string public_exponent_or_curve = 2 [deprecated = true];
+
+  // Deprecated: use modulus_bits. The adapter ignores it.
+  string size_modulus = 3 [deprecated = true];
 }
 
 message GenerateRSAKeyPairResponse {
-  // Public key in AKB format.
-  bytes public_key = 1;
-
-  // Private key AKB format.
-  bytes private_key = 2;
-
-  // leftmost eight hexadecimal characters of either SHA-1 of the private key
-  // or SHA-256 of the public key, depending on the key type.
+  // Check digits of the key pair: the leftmost eight hexadecimal characters
+  // of a hash of the key, as the HSM computes them (Atalla, AES MFK: SHA-256
+  // of the public key). Empty when the HSM returns none (Thales EI).
   string check_digits = 3;
 
-  // Optional key slot for the generated private key on the RSA table.
-  optional string key_slot = 4;
+  // Private key as a key block encrypted under the LMK/MFK (Atalla: AKB;
+  // Thales: key block). The caller stores it and passes it back to the HSM to
+  // use or export the key.
+  string private_key_under_lmk = 5;
 
+  // Public key as a key block under the LMK/MFK. The key is in clear but
+  // MACed, so the HSM only accepts it unaltered. Empty when the HSM returns
+  // the public key only in clear (Thales EI; its manual warns against
+  // importing the public key of a key pair generated under the same LMK): use
+  // clear_public_key then.
+  string public_key_under_lmk = 6;
+
+  // The public key in clear, e.g. to certify it or to send it to the card or
+  // to another party.
+  RSAPublicKey clear_public_key = 7;
+
+  // Deprecated: use public_key_under_lmk and clear_public_key. Not set.
+  bytes public_key = 1 [deprecated = true];
+
+  // Deprecated: use private_key_under_lmk. Not set.
+  bytes private_key = 2 [deprecated = true];
+
+  // Deprecated: the private key is returned in private_key_under_lmk, not
+  // stored in a key slot. Not set.
+  optional string key_slot = 4 [deprecated = true];
+}
+
+// ---------------------------------------------------------------------------
+// Import RSA public key
+// ---------------------------------------------------------------------------
+
+// ImportRSAPublicKeyRequest imports another party's RSA public key, either
+// as given or from an X.509 certificate that the HSM verifies first.
+message ImportRSAPublicKeyRequest {
+  // What the key may be used for. The Atalla AT1000 imports the TR-34 usages
+  // only from a certificate (123), and RSA_KEY_USAGE_EMV_ICC only as a public
+  // key (143). The Thales payShield 10K imports every usage either way, but a
+  // public key (EO) only in authorized state. For an import the HSM does not
+  // support, the adapter returns INVALID_ARGUMENT.
+  RSAKeyUsage usage = 1;
+
+  // The key to import. Exactly one must be set.
+  oneof key {
+    // A public key the caller already trusts. The HSM imports it without
+    // verifying where it came from (Atalla 143 | Thales EO).
+    RSAPublicKey public_key = 2;
+
+    // A DER-encoded X.509 certificate (RFC 5280) that carries an RSA public
+    // key, as received from its owner. The HSM verifies the CA's signature on
+    // it with ca_public_key_under_lmk and imports the key only if the
+    // signature is valid (Atalla 123 | Thales ES). The adapter reads the key,
+    // the signed TBSCertificate and the signature algorithm from the
+    // certificate: sha256WithRSAEncryption and sha1WithRSAEncryption work on
+    // every HSM, RSASSA-PSS only on the Atalla. The HSM checks the signature
+    // only; the caller still checks the validity period, revocation and that
+    // the certificate names the expected party.
+    bytes x509_certificate = 3;
+  }
+
+  // The public key of the CA that signed x509_certificate, as a key block
+  // under the LMK/MFK. Required with x509_certificate, ignored with
+  // public_key. The CA key is loaded into the HSM beforehand, not through this
+  // adapter: on the Atalla by security officers under dual control (12A), on
+  // the Thales by importing it in authorized state (EO). To import a TR-34 key
+  // on the Atalla, the CA key must itself be marked for TR-34 (header byte 7
+  // `k`).
+  string ca_public_key_under_lmk = 4;
+}
+
+message ImportRSAPublicKeyResponse {
+  // Public key as a key block under the LMK/MFK (Atalla: AKB; Thales: key
+  // block with key usage '02'), for later HSM commands, e.g. as the recipient
+  // key of a TR-34 export on the Atalla (136; Thales B8 takes the recipient
+  // key in clear instead). The key is in clear but MACed, so the HSM only
+  // accepts it unaltered.
+  string public_key_under_lmk = 1;
+
+  // Check digits of the public key: the leftmost eight hexadecimal characters
+  // of its SHA-256 hash. Empty when the HSM returns none (Thales; Atalla 123
+  // returns them only when the CA key is given as a key slot).
+  string check_digits = 2;
+
+  // The imported public key in clear, as given or as read from the
+  // certificate, e.g. for HSM commands that take the key in clear (Thales B8).
+  RSAPublicKey clear_public_key = 3;
 }
 
 // ---------------------------------------------------------------------------
