@@ -421,9 +421,6 @@ message RSAPublicKey {
 // GenerateRSAKeyPairRequest generates an RSA key pair inside the HSM
 // (Atalla 120 | Thales EI).
 message GenerateRSAKeyPairRequest {
-  reserved 2, 3;
-  reserved "public_exponent_or_curve", "size_modulus";
-
   // What the key pair may be used for.
   RSAKeyUsage usage = 1;
 
@@ -435,12 +432,15 @@ message GenerateRSAKeyPairRequest {
   // Public exponent, unsigned big-endian. Empty means 65537 (0x010001). It
   // must be odd and greater than 1.
   bytes public_exponent = 5;
+
+  // Deprecated: use public_exponent. The adapter ignores it.
+  string public_exponent_or_curve = 2 [deprecated = true];
+
+  // Deprecated: use modulus_bits. The adapter ignores it.
+  string size_modulus = 3 [deprecated = true];
 }
 
 message GenerateRSAKeyPairResponse {
-  reserved 1, 2, 4;
-  reserved "public_key", "private_key", "key_slot";
-
   // Check digits of the key pair: the leftmost eight hexadecimal characters
   // of a hash of the key, as the HSM computes them (Atalla, AES MFK: SHA-256
   // of the public key). Empty when the HSM returns none (Thales EI).
@@ -461,6 +461,16 @@ message GenerateRSAKeyPairResponse {
   // The public key in clear, e.g. to certify it or to send it to the card or
   // to another party.
   RSAPublicKey clear_public_key = 7;
+
+  // Deprecated: use public_key_under_lmk and clear_public_key. Not set.
+  bytes public_key = 1 [deprecated = true];
+
+  // Deprecated: use private_key_under_lmk. Not set.
+  bytes private_key = 2 [deprecated = true];
+
+  // Deprecated: the private key is returned in private_key_under_lmk, not
+  // stored in a key slot. Not set.
+  optional string key_slot = 4 [deprecated = true];
 }
 
 // ---------------------------------------------------------------------------
