@@ -50,8 +50,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Release only once the release pull request is merged, i.e. when no
+      # changeset is left. While changesets remain, the step above only opens
+      # or updates the release pull request, and leaves the version bump
+      # uncommitted in this checkout, so package.json would name a version
+      # that is not on main yet.
       - name: Tag and create GitHub release
         id: tag
+        if: steps.changesets.outputs['has-changesets'] == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
